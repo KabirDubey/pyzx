@@ -8,6 +8,9 @@ Hence, occasionally changes will be backwards incompatible (although they will a
 
 ## [Unreleased]
 
+### Added
+- `ConditionalGate.to_graph()` now supports conditional HAD, CZ, CNOT, and SWAP inner gates by rewriting them, via exact identities, into unconditional gates plus conditional single-qubit rotations (e.g. `if(m==1) cz a,b` becomes unconditional CNOTs plus conditional S/S†; `if(m==1) h q` uses `H^m = Ry(π/4)·X^m·Ry(−π/4)`), staying in the Clifford+T fragment with symbolic boolean phases and introducing no branch-dependent global phase. This makes measurement-based uncomputation patterns (e.g. Gidney's And†: measure + classically-controlled CZ) convertible to ZX graphs, and closes the previously documented conditional-HAD gap. (by @KabirDubey)
+
 ## [0.10.4] - 2026-07-01
 
 ### Added

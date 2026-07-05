@@ -1567,10 +1567,15 @@ class TestQASM(unittest.TestCase):
         self.assertEqual(len(c.gates), len(c2.gates))
 
     def test_conditional_unsupported_gate(self):
-        """Test that unsupported conditional gates raise NotImplementedError."""
-        from pyzx.circuit.gates import ConditionalGate, HAD
-        c = Circuit(1)
-        c.gates = [ConditionalGate("c", 1, HAD(0), 1)]
+        """Test that unsupported conditional gates raise NotImplementedError.
+
+        Conditional HAD/CZ/CNOT/SWAP are now rewritten to conditional
+        single-qubit rotations (see test_conditional_multiqubit.py), so a
+        conditional CCZ is used as the still-unsupported example.
+        """
+        from pyzx.circuit.gates import CCZ, ConditionalGate
+        c = Circuit(3)
+        c.gates = [ConditionalGate("c", 1, CCZ(0, 1, 2), 1)]
         with self.assertRaises(NotImplementedError):
             c.to_graph()
 

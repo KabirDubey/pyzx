@@ -1388,15 +1388,20 @@ class ConditionalGate(Gate):
     by multiplying the gate's phase by a boolean condition polynomial built
     from the register bits.
 
-    Limitations:
+    Supported inner gates in ``to_graph()``:
 
-    * Only single-qubit Z and X rotations (ZPhase, Z, S, T, XPhase, NOT,
-      and their subclasses) are supported as inner gates. Other gates,
-      including HAD (which is single-qubit but not a Z/X rotation),
-      CNOT, and CZ, raise ``NotImplementedError`` in ``to_graph()``.
-      Conditional HAD is a known gap for QEC Pauli-frame-correction use
-      cases and requires a decomposition into Z/X rotations or a
-      dedicated graph representation.
+    * Single-qubit Z and X rotations (ZPhase, Z, S, T, XPhase, NOT, and
+      their subclasses): the gate's phase is multiplied by the boolean
+      condition polynomial.
+    * HAD, CZ, CNOT, and SWAP (exact types): rewritten by exact identities
+      into unconditional gates plus conditional single-qubit rotations (see
+      :meth:`_decompose_conditional`); no branch-dependent global phase is
+      introduced, so the ZX diagram stays in the Clifford+T fragment with
+      symbolic boolean phases. This covers measurement-based uncomputation
+      patterns such as Gidney's And-dagger (measure the ancilla, then a
+      classically-controlled CZ on the controls).
+
+    Other inner gates raise ``NotImplementedError`` in ``to_graph()``.
     """
     name = 'ConditionalGate'
 
@@ -1463,6 +1468,56 @@ class ConditionalGate(Gate):
                 result = result * (new_const(1) - bit_var)
         return result
 
+    def _conditional(self, inner: 'Gate') -> 'ConditionalGate':
+        """Wrap ``inner`` in a ConditionalGate with this gate's condition."""
+        return ConditionalGate(self.condition_register, self.condition_value,
+                               inner, self.register_size)
+
+    def _decompose_conditional(self) -> Optional[List['Gate']]:
+        """Rewrite a conditional multi-qubit Clifford (or HAD) into
+        unconditional gates plus conditional single-qubit Z/X rotations.
+
+        With ``a`` the boolean condition, the identities are exact as
+        unitary families in ``a`` — no branch-dependent global phase:
+
+        * ``CZ^a = (S^a ⊗ S^a) · CX · (I ⊗ (S†)^a) · CX``
+          (the diagonal conditional-S factors commute past the CNOTs'
+          placement, so gate order within the sequence is circuit order);
+        * ``CX^a = (I ⊗ H) · CZ^a · (I ⊗ H)``;
+        * ``SWAP^a = CX(c,t) · CX(t,c)^a · CX(c,t)``;
+        * ``H^a = Ry(π/4) · X^a · Ry(−π/4)`` — conjugation cancels any
+          global-phase convention of Ry, and with pyzx's YPhase the
+          identity is exact.
+
+        Exact-type checks are used deliberately: subclasses such as
+        ``XCX(CZ)`` and ``CX(CZ)`` have different semantics and must not
+        inherit the CZ rewrite.
+
+        Returns None if the inner gate has no known decomposition.
+        """
+        inner = self.inner_gate
+        if type(inner) is SWAP:
+            c, t = inner.control, inner.target
+            return [CNOT(c, t), self._conditional(CNOT(t, c)), CNOT(c, t)]
+        if type(inner) is CZ:
+            c, t = inner.control, inner.target
+            return [
+                self._conditional(S(c)),
+                self._conditional(S(t)),
+                CNOT(c, t),
+                self._conditional(S(t, adjoint=True)),
+                CNOT(c, t),
+            ]
+        if type(inner) is CNOT:
+            c, t = inner.control, inner.target
+            return [HAD(t), self._conditional(CZ(c, t)), HAD(t)]
+        if type(inner) is HAD:
+            t = inner.target
+            return [YPhase(t, Fraction(1, 4)),
+                    self._conditional(NOT(t)),
+                    YPhase(t, Fraction(-1, 4))]
+        return None
+
     def to_graph(self, g: BaseGraph[VT, ET], q_mapper: TargetMapper[VT],
                  c_mapper: TargetMapper[VT]) -> None:
         inner = self.inner_gate
@@ -1480,11 +1535,17 @@ class ConditionalGate(Gate):
                                 q_mapper.next_row(inner.target), phase)
             q_mapper.advance_next_row(inner.target)
         else:
+            decomposition = self._decompose_conditional()
+            if decomposition is not None:
+                for gate in decomposition:
+                    gate.to_graph(g, q_mapper, c_mapper)
+                return
             raise NotImplementedError(
                 "ConditionalGate.to_graph() is not supported for gate type "
-                "'{}'. Only single-qubit Z and X rotations (ZPhase, Z, S, T, "
-                "XPhase, NOT, and their subclasses) are currently "
-                "supported.".format(type(inner).__name__))
+                "'{}'. Supported inner gates: single-qubit Z and X rotations "
+                "(ZPhase, Z, S, T, XPhase, NOT, and their subclasses), and "
+                "HAD, CZ, CNOT, SWAP via exact rewrites into conditional "
+                "single-qubit rotations.".format(type(inner).__name__))
 
 
 class DiscardBit(Gate):
